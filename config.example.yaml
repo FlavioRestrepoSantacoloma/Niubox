@@ -1,0 +1,93 @@
+# NIUBOX Intel – Configuration
+# Copy to config.yaml and fill in values, or use environment variables.
+
+# ── Scheduling ──────────────────────────────────────────────
+scheduling:
+  media_interval_hours: 3          # MEDIA_INTERVAL_HOURS
+  regulatory_interval_hours: 3     # REGULATORY_INTERVAL_HOURS
+  digest_interval_hours: 3         # DIGEST_INTERVAL_HOURS
+  daily_recap_time: "18:00"        # DAILY_RECAP_TIME (HH:MM)
+  timezone: "America/Bogota"       # TIMEZONE
+
+# ── OpenAI ──────────────────────────────────────────────────
+openai:
+  api_key: ""                      # OPENAI_API_KEY
+  model: "gpt-4o"                  # OPENAI_MODEL
+  embedding_model: "text-embedding-3-small"  # OPENAI_EMBEDDING_MODEL
+  max_retries: 3
+  temperature: 0.1
+
+# ── Supabase ────────────────────────────────────────────────
+supabase:
+  url: ""                          # SUPABASE_URL
+  service_role_key: ""             # SUPABASE_SERVICE_ROLE_KEY
+  storage_bucket: "niubox-intel"   # SUPABASE_STORAGE_BUCKET
+
+# ── Database ────────────────────────────────────────────────
+database:
+  url: ""                          # DATABASE_URL  (postgres://...)
+
+# ── Gmail (for media pipeline) ──────────────────────────────
+gmail:
+  oauth_client_id: ""              # GMAIL_OAUTH_CLIENT_ID
+  oauth_client_secret: ""          # GMAIL_OAUTH_CLIENT_SECRET
+  refresh_token: ""                # GMAIL_REFRESH_TOKEN
+  inbox_query: "from:(googlealerts-noreply@google.com) newer_than:7d"
+
+# ── SMTP (email digests) ────────────────────────────────────
+smtp:
+  host: ""                         # SMTP_HOST
+  port: 587                        # SMTP_PORT
+  user: ""                         # SMTP_USER
+  password: ""                     # SMTP_PASS
+  from_address: ""                 # SMTP_FROM
+  use_tls: true
+
+# ── Notification recipients ─────────────────────────────────
+notifications:
+  media_recipients:                # MEDIA_DIGEST_TO (comma-separated)
+    - "team@niubox.legal"
+  regulatory_recipients:           # REGULATORY_DIGEST_TO (comma-separated)
+    - "team@niubox.legal"
+  admin_recipients:                # ADMIN_EMAIL_TO
+    - "admin@niubox.legal"
+  send_empty_digest: false         # SEND_EMPTY_DIGEST
+  include_maybe: true              # INCLUDE_MAYBE_IN_DIGEST
+
+# ── Data freshness ──────────────────────────────────────────
+freshness:
+  min_date: "2026-01-01"           # DATA_MIN_DATE – never ingest before this
+
+# ── Dedupe thresholds ───────────────────────────────────────
+dedupe:
+  embedding_similarity_threshold: 0.90
+  fuzzy_title_threshold: 85        # 0-100
+  time_window_hours: 48            # for media clustering
+
+# ── Crawling guardrails ─────────────────────────────────────
+crawling:
+  request_timeout: 30              # seconds
+  retry_attempts: 3
+  retry_backoff: 2                 # exponential backoff multiplier
+  min_request_interval: 2.0        # seconds between requests to same domain
+  user_agent: "NiuboxIntel/0.1 (+https://niubox.legal/bot)"
+
+# ── Feedback endpoint ───────────────────────────────────────
+feedback:
+  endpoint_url: ""                 # FEEDBACK_ENDPOINT_URL
+  shared_token: ""                 # FEEDBACK_TOKEN
+
+# ── Source toggles (set false to disable) ───────────────────
+sources:
+  ministerio_trabajo:
+    enabled: false
+  sic:
+    enabled: false
+  urf:
+    enabled: false
+  fontur:
+    enabled: false
+  procolombia:
+    enabled: false
+  adres:
+    enabled: false

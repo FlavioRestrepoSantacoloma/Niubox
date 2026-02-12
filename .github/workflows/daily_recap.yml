@@ -1,0 +1,44 @@
+name: Daily Recap
+
+on:
+  schedule:
+    # Default: 18:00 America/Bogota = 23:00 UTC
+    # Adjust via repo variable DAILY_RECAP_CRON or change here.
+    - cron: "0 23 * * *"
+  workflow_dispatch:
+
+# To change the recap time without code changes:
+# 1. Convert your desired time (in your timezone) to UTC
+# 2. Update the cron expression above
+# Example: 20:00 America/Bogota = "0 1 * * *" (next day UTC)
+
+env:
+  DATABASE_URL: ${{ secrets.DATABASE_URL }}
+  SMTP_HOST: ${{ secrets.SMTP_HOST }}
+  SMTP_PORT: ${{ secrets.SMTP_PORT || '587' }}
+  SMTP_USER: ${{ secrets.SMTP_USER }}
+  SMTP_PASS: ${{ secrets.SMTP_PASS }}
+  SMTP_FROM: ${{ secrets.SMTP_FROM }}
+  MEDIA_DIGEST_TO: ${{ secrets.MEDIA_DIGEST_TO }}
+  REGULATORY_DIGEST_TO: ${{ secrets.REGULATORY_DIGEST_TO }}
+  TIMEZONE: ${{ vars.TIMEZONE || 'America/Bogota' }}
+
+jobs:
+  daily-recap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -e .
+
+      - name: Send daily recap
+        run: python -m src.pipelines.digest_runner daily_recap

@@ -1,0 +1,57 @@
+name: Email Digest
+
+on:
+  schedule:
+    # Default: every 3 hours, offset by 15 min from pipelines
+    - cron: "15 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      type:
+        description: "Digest type (media, regulatory, or both)"
+        type: choice
+        options:
+          - both
+          - media
+          - regulatory
+        default: both
+
+env:
+  OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+  SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+  SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+  DATABASE_URL: ${{ secrets.DATABASE_URL }}
+  SMTP_HOST: ${{ secrets.SMTP_HOST }}
+  SMTP_PORT: ${{ secrets.SMTP_PORT || '587' }}
+  SMTP_USER: ${{ secrets.SMTP_USER }}
+  SMTP_PASS: ${{ secrets.SMTP_PASS }}
+  SMTP_FROM: ${{ secrets.SMTP_FROM }}
+  MEDIA_DIGEST_TO: ${{ secrets.MEDIA_DIGEST_TO }}
+  REGULATORY_DIGEST_TO: ${{ secrets.REGULATORY_DIGEST_TO }}
+  TIMEZONE: ${{ vars.TIMEZONE || 'America/Bogota' }}
+  INCLUDE_MAYBE_IN_DIGEST: ${{ vars.INCLUDE_MAYBE_IN_DIGEST || 'true' }}
+  SEND_EMPTY_DIGEST: ${{ vars.SEND_EMPTY_DIGEST || 'false' }}
+
+jobs:
+  send-digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -e .
+
+      - name: Send media digest
+        if: ${{ github.event.inputs.type != 'regulatory' }}
+        run: python -m src.pipelines.digest_runner media
+
+      - name: Send regulatory digest
+        if: ${{ github.event.inputs.type != 'media' }}
+        run: python -m src.pipelines.digest_runner regulatory
