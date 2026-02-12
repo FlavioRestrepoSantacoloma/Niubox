@@ -1,0 +1,54 @@
+name: Media Pipeline
+
+on:
+  schedule:
+    # Default: every 3 hours. Adjust via repo variable MEDIA_CRON or change here.
+    - cron: "0 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      send_email:
+        description: "Send email digest"
+        type: boolean
+        default: true
+
+# Configurable schedule: To change frequency without code changes, update the
+# cron expression above or use GitHub repository variables. See README for details.
+# Example: for every 2 hours, use "0 */2 * * *"
+
+env:
+  OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+  SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+  SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+  SUPABASE_STORAGE_BUCKET: ${{ vars.SUPABASE_STORAGE_BUCKET || 'niubox-intel' }}
+  DATABASE_URL: ${{ secrets.DATABASE_URL }}
+  GMAIL_OAUTH_CLIENT_ID: ${{ secrets.GMAIL_OAUTH_CLIENT_ID }}
+  GMAIL_OAUTH_CLIENT_SECRET: ${{ secrets.GMAIL_OAUTH_CLIENT_SECRET }}
+  GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
+  SMTP_HOST: ${{ secrets.SMTP_HOST }}
+  SMTP_PORT: ${{ secrets.SMTP_PORT || '587' }}
+  SMTP_USER: ${{ secrets.SMTP_USER }}
+  SMTP_PASS: ${{ secrets.SMTP_PASS }}
+  SMTP_FROM: ${{ secrets.SMTP_FROM }}
+  MEDIA_DIGEST_TO: ${{ secrets.MEDIA_DIGEST_TO }}
+  TIMEZONE: ${{ vars.TIMEZONE || 'America/Bogota' }}
+  MEDIA_INTERVAL_HOURS: ${{ vars.MEDIA_INTERVAL_HOURS || '3' }}
+
+jobs:
+  media-pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -e .
+
+      - name: Run media pipeline
+        run: python -m src.pipelines.media_pipeline

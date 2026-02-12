@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+
+# Virtual env
+.venv/
+venv/
+env/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Config (secrets)
+config.yaml
+.env
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test / coverage
+.pytest_cache/
+htmlcov/
+.coverage
+.mypy_cache/
+
+# JSON outputs (should be in object storage, not git)
+public/media.json
+public/regulatory.json
+public/metrics.json
+
+# Gmail token
+token.json
+credentials.json

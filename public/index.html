@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NIUBOX Intel – Dashboard</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="config.js"></script>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>NIUBOX <span>Intel</span></h1>
+      <div class="subtitle">Monitoreo de medios y regulatorio</div>
+    </div>
+    <div class="subtitle" id="last-updated"></div>
+  </div>
+
+  <div class="tabs">
+    <div class="tab active" data-tab="media">Medios</div>
+    <div class="tab" data-tab="regulatory">Regulatorio</div>
+  </div>
+
+  <div class="filters">
+    <div class="filter-group">
+      <label>Relevancia</label>
+      <select id="filter-relevance">
+        <option value="">Todas</option>
+        <option value="relevant">Relevante</option>
+        <option value="maybe">Posible</option>
+        <option value="not_relevant">No relevante</option>
+      </select>
+    </div>
+    <div class="filter-group">
+      <label>Fuente</label>
+      <select id="filter-source"><option value="">Todas</option></select>
+    </div>
+    <div class="filter-group">
+      <label>Tipo</label>
+      <select id="filter-doctype"><option value="">Todos</option></select>
+    </div>
+    <div class="filter-group">
+      <label>Categoría</label>
+      <select id="filter-tag"><option value="">Todas</option></select>
+    </div>
+    <div class="filter-group">
+      <label>Desde</label>
+      <input type="date" id="filter-date-from">
+    </div>
+    <div class="filter-group">
+      <label>Hasta</label>
+      <input type="date" id="filter-date-to">
+    </div>
+    <div class="filter-group search-box">
+      <label>Buscar</label>
+      <input type="search" id="filter-search" placeholder="Título, entidades...">
+    </div>
+  </div>
+
+  <div class="content">
+    <div class="stats-bar" id="stats-bar">
+      <div class="stat"><div class="num" id="stat-total">-</div><div class="label">Total</div></div>
+      <div class="stat"><div class="num" id="stat-relevant">-</div><div class="label">Relevantes</div></div>
+      <div class="stat"><div class="num" id="stat-maybe">-</div><div class="label">Posibles</div></div>
+      <div class="stat"><div class="num" id="stat-new">-</div><div class="label">Nuevos</div></div>
+    </div>
+    <div id="cluster-list" class="cluster-list">
+      <div class="loading">Cargando datos...</div>
+    </div>
+  </div>
+
+  <div class="footer">NIUBOX Intel &copy; 2026 – Generado automáticamente</div>
+
+  <script src="app.js"></script>
+</body>
+</html>
