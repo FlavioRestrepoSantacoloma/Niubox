@@ -135,7 +135,11 @@ class Run(Base):
     status = Column(String(20), default="running")  # running / success / failed
     items_fetched = Column(Integer, default=0)
     items_new = Column(Integer, default=0)
+    items_already_processed = Column(Integer, default=0)
     items_relevant = Column(Integer, default=0)
+    llm_skipped = Column(Boolean, default=False)  # True when 0 new items → no LLM calls
+    api_calls = Column(Integer, default=0)  # Total OpenAI API calls this run
+    estimated_cost_usd = Column(Float, default=0.0)  # Estimated $ cost for this run
     errors = Column(JSONB, default=list)
     log = Column(Text)
 

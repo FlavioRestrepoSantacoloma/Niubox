@@ -12,10 +12,13 @@ scheduling:
 # ── OpenAI ──────────────────────────────────────────────────
 openai:
   api_key: ""                      # OPENAI_API_KEY
-  model: "gpt-4o"                  # OPENAI_MODEL
+  classify_model: "gpt-4o-mini"    # OPENAI_CLASSIFY_MODEL (cheap, fast)
+  summarize_model: "gpt-4o"        # OPENAI_SUMMARIZE_MODEL (quality)
   embedding_model: "text-embedding-3-small"  # OPENAI_EMBEDDING_MODEL
   max_retries: 3
   temperature: 0.1
+  max_batch_size: 20               # Max items per batch LLM call
+  daily_cost_limit_usd: 10.0       # OPENAI_DAILY_COST_LIMIT – circuit breaker threshold
 
 # ── Supabase ────────────────────────────────────────────────
 supabase:
