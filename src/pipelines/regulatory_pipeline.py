@@ -1,4 +1,12 @@
-"""Regulatory Monitoring Pipeline: multiple Colombian government sources → dedupe → classify → summarize → digest."""
+"""Regulatory Monitoring Pipeline: multiple Colombian government sources → dedupe → batch classify → batch summarize → digest.
+
+API call efficiency:
+1. Fetch phase: NO LLM calls – adapters fetch documents, then compare against DB hashes.
+2. Embeddings: only for genuinely new items, batched.
+3. Classification: ONE batch call per run (gpt-4o-mini).
+4. Summarization: ONE batch call for relevant/maybe items (gpt-4o).
+5. If ZERO new items: skip ALL LLM processing entirely.
+"""
 from __future__ import annotations
 
 import logging
@@ -22,22 +30,42 @@ from src.core.dedupe import deduplicate_items
 from src.core.export import build_regulatory_json, upload_to_storage
 from src.core.extract import extract_html, extract_pdf, passes_freshness_check
 from src.core.fetch import canonicalize_url, fetch_pdf, fetch_url, url_hash
-from src.core.llm_openai import classify, get_embedding, summarize
+from src.core.llm_openai import (
+    CostTracker,
+    batch_classify,
+    batch_summarize,
+    get_embeddings,
+)
 from src.core.notifiers import send_admin_alert, send_digest
 
 logger = logging.getLogger(__name__)
 
 
 def run_regulatory_pipeline(send_email: bool = True) -> dict:
-    """Execute the full regulatory monitoring pipeline."""
+    """Execute the full regulatory monitoring pipeline with batch LLM processing."""
     session = get_session()
     run = Run(pipeline="regulatory", status="running")
     session.add(run)
     session.commit()
 
-    stats = {"fetched": 0, "new": 0, "relevant": 0, "errors": [], "source_failures": []}
+    tracker = CostTracker()
+    stats = {
+        "fetched": 0, "already_processed": 0, "new": 0, "relevant": 0,
+        "llm_skipped": False, "errors": [], "source_failures": [],
+    }
 
     try:
+        # ── Check circuit breaker before starting ────────────
+        if tracker.check_circuit_breaker(session):
+            logger.warning("Run #%d: Circuit breaker active – skipping entire run", run.id)
+            run.status = "skipped"
+            run.llm_skipped = True
+            run.finished_at = datetime.now(timezone.utc)
+            session.commit()
+            send_admin_alert("Circuit breaker triggered", "Daily OpenAI cost limit reached. Regulatory pipeline skipped.")
+            return stats
+
+        # ── PHASE 1: Fetch from all adapters (NO LLM calls) ──
         adapters = get_enabled_adapters()
         logger.info("Running %d enabled adapters", len(adapters))
 
@@ -49,11 +77,9 @@ def run_regulatory_pipeline(send_email: bool = True) -> dict:
                 source = session.query(Source).filter_by(name=adapter.name).first()
                 if not source:
                     source = Source(
-                        name=adapter.name,
-                        source_type="regulatory",
+                        name=adapter.name, source_type="regulatory",
                         url=", ".join(adapter.get_urls()),
-                        adapter_name=adapter.name,
-                        enabled=adapter.enabled,
+                        adapter_name=adapter.name, enabled=adapter.enabled,
                     )
                     session.add(source)
                     session.commit()
@@ -76,7 +102,6 @@ def run_regulatory_pipeline(send_email: bool = True) -> dict:
                 stats["errors"].append(f"{adapter.name}: {str(e)[:200]}")
                 stats["source_failures"].append(adapter.name)
 
-                # Track failure
                 source = session.query(Source).filter_by(name=adapter.name).first()
                 if source:
                     source.consecutive_failures = (source.consecutive_failures or 0) + 1
@@ -85,16 +110,19 @@ def run_regulatory_pipeline(send_email: bool = True) -> dict:
         stats["fetched"] = len(all_raw_docs)
         logger.info("Total raw documents from all adapters: %d", len(all_raw_docs))
 
-        # Process each document: fetch full text, freshness check, canonicalize
+        # ── PHASE 2: Hash-based dedup against DB (NO LLM) ────
         new_items_data: list[dict] = []
+        already_processed = 0
+
         for doc in all_raw_docs:
             try:
                 canonical = canonicalize_url(doc.url)
                 uhash = url_hash(canonical)
 
-                # Skip if already in DB
+                # Check DB by hash – no LLM call needed
                 existing = session.query(Item).filter_by(url_hash=uhash).first()
                 if existing:
+                    already_processed += 1
                     continue
 
                 # Fetch full text if not already provided
@@ -108,10 +136,6 @@ def run_regulatory_pipeline(send_email: bool = True) -> dict:
                     logger.debug("Skipped (freshness): %s", doc.url)
                     continue
 
-                # Get embedding for dedupe
-                text_for_embed = f"{doc.title} {snippet}"
-                embedding = get_embedding(text_for_embed)
-
                 new_items_data.append({
                     "url": doc.url,
                     "canonical_url": canonical,
@@ -124,7 +148,6 @@ def run_regulatory_pipeline(send_email: bool = True) -> dict:
                     "issuing_entity": doc.issuing_entity,
                     "source_name": doc.source_name,
                     "source_id": doc.metadata.get("source_id"),
-                    "embedding": embedding,
                     "entities": [],
                     "external_id": doc.external_id,
                 })
@@ -132,129 +155,162 @@ def run_regulatory_pipeline(send_email: bool = True) -> dict:
                 logger.warning("Error processing doc %s: %s", doc.url, e)
                 stats["errors"].append(str(e)[:200])
 
-        # Load existing for dedupe
-        existing_items = _load_existing_items(session)
+        stats["already_processed"] = already_processed
 
-        # Deduplicate
+        # ── If ZERO new items → skip ALL LLM processing ──────
+        if not new_items_data:
+            logger.info(
+                "Run #%d: Found %d items, %d already processed, 0 new – skipped LLM processing: yes",
+                run.id, stats["fetched"], already_processed,
+            )
+            stats["llm_skipped"] = True
+            _finalize_run(run, stats, tracker, session)
+            if send_email:
+                _export_regulatory_json(session)
+            if stats["source_failures"]:
+                _send_source_failure_alert(stats["source_failures"])
+            return stats
+
+        # ── PHASE 3: Batch embeddings for new items only ──────
+        embed_texts = [f"{it['title']} {it['snippet']}" for it in new_items_data]
+        embeddings = get_embeddings(embed_texts, tracker=tracker)
+        for i, emb in enumerate(embeddings):
+            new_items_data[i]["embedding"] = emb
+
+        # ── Deduplicate/cluster ───────────────────────────────
+        existing_items = _load_existing_items(session)
         deduped = deduplicate_items(new_items_data, existing_items, cluster_type="regulatory")
         stats["new"] = len(deduped)
-        logger.info("After dedupe: %d new items", len(deduped))
 
-        # Get feedback for few-shot
+        if not deduped:
+            logger.info(
+                "Run #%d: Found %d items, %d already processed, 0 after dedupe – skipped LLM processing: yes",
+                run.id, stats["fetched"], already_processed,
+            )
+            stats["llm_skipped"] = True
+            _finalize_run(run, stats, tracker, session)
+            if send_email:
+                _export_regulatory_json(session)
+            if stats["source_failures"]:
+                _send_source_failure_alert(stats["source_failures"])
+            return stats
+
+        logger.info(
+            "Run #%d: Found %d items, %d already processed, %d new – skipped LLM processing: no",
+            run.id, stats["fetched"], already_processed, len(deduped),
+        )
+
+        # ── PHASE 4: Batch classification (ONE call) ──────────
+        for i, item in enumerate(deduped):
+            item["id"] = item["url_hash"]
+
         feedback = _get_recent_feedback(session)
+        classifications = batch_classify(deduped, feedback_labels=feedback, tracker=tracker)
 
-        # Classify and summarize
+        # ── PHASE 5: Store items + clusters, collect relevant/maybe for summarization ──
         new_cluster_ids: list[int] = []
+        items_to_summarize: list[dict] = []
+        stored_items: dict[str, Item] = {}  # url_hash → Item ORM object
+
         for item_data in deduped:
-            try:
-                cls_result = classify(
-                    title=item_data["title"],
-                    text=item_data["snippet"],
-                    source=item_data.get("source_name", ""),
-                    doc_type=item_data.get("doc_type", ""),
-                    date=str(item_data.get("published_at", "")),
-                    issuing_entity=item_data.get("issuing_entity", ""),
-                    feedback_labels=feedback,
-                )
+            item_id = item_data["url_hash"]
+            cls_result = classifications.get(item_id)
+            if not cls_result:
+                continue
 
-                # Create or join cluster
-                cluster_id = item_data.get("cluster_id")
-                if cluster_id is None:
-                    cluster = Cluster(
-                        cluster_type="regulatory",
-                        relevance=cls_result.relevance,
-                        confidence=cls_result.confidence,
-                        is_new=True,
-                    )
-                    session.add(cluster)
-                    session.flush()
-                    cluster_id = cluster.id
-                    new_cluster_ids.append(cluster_id)
-
-                item = Item(
-                    source_id=item_data.get("source_id"),
-                    external_id=item_data.get("external_id", ""),
-                    url=item_data["url"],
-                    canonical_url=item_data["canonical_url"],
-                    url_hash=item_data["url_hash"],
-                    title=item_data["title"],
-                    published_at=item_data.get("published_at"),
-                    doc_type=item_data.get("doc_type"),
-                    issuing_entity=item_data.get("issuing_entity"),
-                    raw_text=item_data["text"],
-                    text_snippet=item_data["snippet"],
-                    embedding=item_data.get("embedding"),
-                    relevance=cls_result.relevance,
-                    confidence=cls_result.confidence,
-                    reasons=cls_result.reasons,
-                    matched_topics=cls_result.matched_topics,
-                    matched_entities=cls_result.matched_entities,
-                    cluster_id=cluster_id,
-                    is_new=True,
+            # Create or join cluster
+            cluster_id = item_data.get("cluster_id")
+            if cluster_id is None:
+                cluster = Cluster(
+                    cluster_type="regulatory", relevance=cls_result.relevance,
+                    confidence=cls_result.confidence, is_new=True,
                 )
-                session.add(item)
+                session.add(cluster)
                 session.flush()
+                cluster_id = cluster.id
+                new_cluster_ids.append(cluster_id)
 
-                ci = ClusterItem(cluster_id=cluster_id, item_id=item.id)
-                session.add(ci)
+            item = Item(
+                source_id=item_data.get("source_id"),
+                external_id=item_data.get("external_id", ""),
+                url=item_data["url"],
+                canonical_url=item_data["canonical_url"], url_hash=item_data["url_hash"],
+                title=item_data["title"], published_at=item_data.get("published_at"),
+                doc_type=item_data.get("doc_type"),
+                issuing_entity=item_data.get("issuing_entity"),
+                raw_text=item_data["text"], text_snippet=item_data["snippet"],
+                embedding=item_data.get("embedding"),
+                relevance=cls_result.relevance, confidence=cls_result.confidence,
+                reasons=cls_result.reasons, matched_topics=cls_result.matched_topics,
+                matched_entities=cls_result.matched_entities,
+                cluster_id=cluster_id, is_new=True,
+            )
+            session.add(item)
+            session.flush()
+            session.add(ClusterItem(cluster_id=cluster_id, item_id=item.id))
+            stored_items[item_id] = item
 
-                if cls_result.relevance in ("relevant", "maybe"):
-                    stats["relevant"] += 1
-                    sum_result = summarize(
-                        title=item_data["title"],
-                        text=item_data["text"],
-                        source=item_data.get("source_name", ""),
-                        doc_type=item_data.get("doc_type", ""),
-                        date=str(item_data.get("published_at", "")),
-                        issuing_entity=item_data.get("issuing_entity", ""),
-                    )
-                    item.headline = sum_result.headline
-                    item.summary_bullets = sum_result.summary_bullets
-                    item.why_it_matters = sum_result.why_it_matters
-                    item.tags = sum_result.tags
-                    item.entities = sum_result.entities
-                    item.geography = sum_result.geography
-                    item.effective_date = sum_result.effective_date
+            if cls_result.relevance in ("relevant", "maybe"):
+                stats["relevant"] += 1
+                items_to_summarize.append({
+                    "id": item_id,
+                    "title": item_data["title"],
+                    "text": item_data["text"],
+                    "source_name": item_data.get("source_name", ""),
+                    "doc_type": item_data.get("doc_type", ""),
+                    "published_at": item_data.get("published_at"),
+                    "issuing_entity": item_data.get("issuing_entity", ""),
+                    "cluster_id": cluster_id,
+                })
 
-                    cluster_obj = session.query(Cluster).get(cluster_id)
-                    if cluster_obj and not cluster_obj.headline:
-                        cluster_obj.headline = sum_result.headline
-                        cluster_obj.summary_bullets = sum_result.summary_bullets
-                        cluster_obj.why_it_matters = sum_result.why_it_matters
-                        cluster_obj.tags = sum_result.tags
-                        cluster_obj.entities = sum_result.entities
-                        cluster_obj.representative_item_id = item.id
+        # ── PHASE 6: Batch summarization for relevant/maybe ───
+        if items_to_summarize:
+            summaries = batch_summarize(items_to_summarize, tracker=tracker)
 
-            except Exception as e:
-                logger.warning("Error classifying/summarizing: %s", e)
-                stats["errors"].append(str(e)[:200])
+            for item_data in items_to_summarize:
+                item_id = item_data["id"]
+                sum_result = summaries.get(item_id)
+                if not sum_result:
+                    continue
 
-        session.commit()
+                item_obj = stored_items.get(item_id)
+                if item_obj:
+                    item_obj.headline = sum_result.headline
+                    item_obj.summary_bullets = sum_result.summary_bullets
+                    item_obj.why_it_matters = sum_result.why_it_matters
+                    item_obj.tags = sum_result.tags
+                    item_obj.entities = sum_result.entities
+                    item_obj.geography = sum_result.geography
+                    item_obj.effective_date = sum_result.effective_date
 
-        # Export JSON
+                # Update cluster
+                cluster_obj = session.query(Cluster).get(item_data["cluster_id"])
+                if cluster_obj and not cluster_obj.headline:
+                    cluster_obj.headline = sum_result.headline
+                    cluster_obj.summary_bullets = sum_result.summary_bullets
+                    cluster_obj.why_it_matters = sum_result.why_it_matters
+                    cluster_obj.tags = sum_result.tags
+                    cluster_obj.entities = sum_result.entities
+                    if item_obj:
+                        cluster_obj.representative_item_id = item_obj.id
+
+        # ── Finalize ──────────────────────────────────────────
+        _finalize_run(run, stats, tracker, session)
+
         _export_regulatory_json(session)
 
-        # Send digest
         if send_email and (stats["relevant"] > 0 or settings.notifications.send_empty_digest):
             _send_regulatory_digest(session, new_cluster_ids)
 
-        # Send admin alert for source failures
         if stats["source_failures"]:
             _send_source_failure_alert(stats["source_failures"])
-
-        # Finalize run
-        run.status = "success"
-        run.items_fetched = stats["fetched"]
-        run.items_new = stats["new"]
-        run.items_relevant = stats["relevant"]
-        run.errors = stats["errors"]
-        run.finished_at = datetime.now(timezone.utc)
-        session.commit()
 
     except Exception as e:
         logger.exception("Regulatory pipeline failed")
         run.status = "failed"
         run.errors = [str(e)]
+        run.api_calls = tracker.api_calls
+        run.estimated_cost_usd = tracker.estimated_cost_usd
         run.finished_at = datetime.now(timezone.utc)
         session.commit()
         raise
@@ -263,6 +319,28 @@ def run_regulatory_pipeline(send_email: bool = True) -> dict:
 
     logger.info("Regulatory pipeline complete: %s", stats)
     return stats
+
+
+def _finalize_run(run, stats, tracker, session):
+    """Finalize run record with cost tracking."""
+    run.status = "success"
+    run.items_fetched = stats["fetched"]
+    run.items_already_processed = stats["already_processed"]
+    run.items_new = stats["new"]
+    run.items_relevant = stats["relevant"]
+    run.llm_skipped = stats["llm_skipped"]
+    run.api_calls = tracker.api_calls
+    run.estimated_cost_usd = tracker.estimated_cost_usd
+    run.errors = stats["errors"]
+    run.finished_at = datetime.now(timezone.utc)
+    session.commit()
+
+    logger.info(
+        "Run #%d stats: fetched=%d, already_processed=%d, new=%d, relevant=%d, "
+        "llm_skipped=%s, api_calls=%d, est_cost=$%.4f",
+        run.id, stats["fetched"], stats["already_processed"], stats["new"],
+        stats["relevant"], stats["llm_skipped"], tracker.api_calls, tracker.estimated_cost_usd,
+    )
 
 
 def _fetch_document_text(url: str) -> tuple[str, str]:
@@ -288,12 +366,9 @@ def _load_existing_items(session) -> list[dict]:
     )
     return [
         {
-            "url_hash": it.url_hash,
-            "canonical_url": it.canonical_url,
-            "title": it.title,
-            "embedding": it.embedding,
-            "published_at": it.published_at,
-            "entities": it.entities or [],
+            "url_hash": it.url_hash, "canonical_url": it.canonical_url,
+            "title": it.title, "embedding": it.embedding,
+            "published_at": it.published_at, "entities": it.entities or [],
             "cluster_id": it.cluster_id,
         }
         for it in items

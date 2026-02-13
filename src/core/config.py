@@ -59,12 +59,23 @@ class SchedulingSettings(BaseSettings):
 
 class OpenAISettings(BaseSettings):
     api_key: str = Field(default=os.getenv("OPENAI_API_KEY", _yget("openai", "api_key", default="")))
-    model: str = Field(default=os.getenv("OPENAI_MODEL", _yget("openai", "model", default="gpt-4o")))
+    classify_model: str = Field(
+        default=os.getenv("OPENAI_CLASSIFY_MODEL", _yget("openai", "classify_model", default="gpt-4o-mini"))
+    )
+    summarize_model: str = Field(
+        default=os.getenv("OPENAI_SUMMARIZE_MODEL", _yget("openai", "summarize_model", default="gpt-4o"))
+    )
     embedding_model: str = Field(
         default=os.getenv("OPENAI_EMBEDDING_MODEL", _yget("openai", "embedding_model", default="text-embedding-3-small"))
     )
     max_retries: int = Field(default=int(os.getenv("OPENAI_MAX_RETRIES", _yget("openai", "max_retries", default=3))))
     temperature: float = Field(default=float(os.getenv("OPENAI_TEMPERATURE", _yget("openai", "temperature", default=0.1))))
+    max_batch_size: int = Field(
+        default=int(os.getenv("OPENAI_MAX_BATCH_SIZE", _yget("openai", "max_batch_size", default=20)))
+    )
+    daily_cost_limit_usd: float = Field(
+        default=float(os.getenv("OPENAI_DAILY_COST_LIMIT", _yget("openai", "daily_cost_limit_usd", default=10.0)))
+    )
 
 
 class SupabaseSettings(BaseSettings):
